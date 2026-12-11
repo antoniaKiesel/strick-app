@@ -13,18 +13,47 @@ export function rowOffsetForRow(counterValue, targetRow, countMode = 'done') {
   return counterValue - targetRow + (countMode === 'current' ? 0 : 1)
 }
 
-// Anweisungen ohne eigene Reihe (z. B. „19 M anschlagen“), die vor
-// rowNumber zu erledigen sind: Notiz-Blöcke mit 0 Reihen, die genau an
-// dieser Stelle im Plan stehen.
+// Schritte ohne eigene Reihe (z. B. „19 M anschlagen“), die genau vor
+// rowNumber stehen, abgehakt oder nicht. key dient zum Abhaken.
 export function notesBeforeRow(resolved, rowNumber) {
   return resolved.blocks
-    .filter(
-      (block) =>
-        block.rowCount === 0 && block.startRow === rowNumber && block.note
-    )
+    .filter((block) => block.step && block.startRow === rowNumber && block.note)
     .map((block) => ({
+      key: block.key,
       sectionTitle: resolved.sections[block.sectionIndex].title,
       note: block.note,
+      done: block.done,
+    }))
+}
+
+// Schritt abhaken (done = true) oder den Haken zurücknehmen. Liefert
+// neue Bestätigungen, das Original bleibt unverändert.
+export function setStepDone(confirmed, key, done) {
+  const next = { ...confirmed }
+  if (done) next[key] = true
+  else delete next[key]
+  return next
+}
+
+// Bestätigung (Haken oder Ende eines until-Blocks) zurücknehmen.
+export function unconfirm(confirmed, key) {
+  const next = { ...confirmed }
+  delete next[key]
+  return next
+}
+
+// Alles Bestätigte zum Anzeigen/Zurücknehmen in „Bearbeiten“, in
+// Planreihenfolge: { key, sectionTitle, text, rows, construction };
+// rows ist bei Schritten null.
+export function confirmedItems(resolved) {
+  return resolved.blocks
+    .filter((block) => block.done || (block.until !== null && !block.open))
+    .map((block) => ({
+      key: block.key,
+      sectionTitle: resolved.sections[block.sectionIndex].title,
+      text: block.step ? block.note : block.until,
+      rows: block.step ? null : block.rowCount,
+      construction: block.construction,
     }))
 }
 
@@ -36,6 +65,11 @@ export function blockNote(resolved, position) {
       b.blockIndex === position.blockIndex
   )
   return block?.note ?? null
+}
+
+// „Reihe“ oder „Runde“, je nach Strickart an dieser Stelle.
+export function rowNoun(position) {
+  return position?.construction === 'round' ? 'Runde' : 'Reihe'
 }
 
 export function sideLabel(side) {

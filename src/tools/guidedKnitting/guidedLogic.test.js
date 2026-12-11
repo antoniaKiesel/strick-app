@@ -14,8 +14,12 @@ import {
   notesBeforeRow,
   parsePlanJson,
   pickRefFile,
+  confirmedItems,
+  rowNoun,
   rowOffsetForRow,
+  setStepDone,
   sideLabel,
+  unconfirm,
 } from './guidedLogic.js'
 
 describe('rowOffsetForRow', () => {
@@ -50,9 +54,49 @@ describe('notesBeforeRow', () => {
   it('zeigt den Anschlag vor der ersten Reihe, mit Größenwert', () => {
     const resolved = resolvePlan(vitaScarf, 'A')
     assert.deepEqual(notesBeforeRow(resolved, 1), [
-      { sectionTitle: 'Anschlag', note: '19 M auf Nadel 5,5 mm anschlagen' },
+      {
+        key: '0.0',
+        sectionTitle: 'Anschlag',
+        note: '19 M auf Nadel 5,5 mm anschlagen',
+        done: false,
+      },
     ])
     assert.deepEqual(notesBeforeRow(resolved, 2), [])
+  })
+
+  it('zeigt den Schritt als erledigt, wenn er abgehakt ist', () => {
+    const confirmed = setStepDone({}, '0.0', true)
+    const resolved = resolvePlan(vitaScarf, 'A', confirmed)
+    assert.equal(notesBeforeRow(resolved, 1)[0].done, true)
+  })
+})
+
+describe('Bestätigungen', () => {
+  it('hakt Schritte ab und nimmt den Haken zurück, ohne das Original zu ändern', () => {
+    const original = { '2.0': 14 }
+    const checked = setStepDone(original, '0.0', true)
+    assert.deepEqual(checked, { '2.0': 14, '0.0': true })
+    assert.deepEqual(setStepDone(checked, '0.0', false), { '2.0': 14 })
+    assert.deepEqual(original, { '2.0': 14 })
+    assert.deepEqual(unconfirm(checked, '2.0'), { '0.0': true })
+  })
+
+  it('listet Bestätigtes in Planreihenfolge', () => {
+    const plan = {
+      version: 1,
+      title: 'Test',
+      sizes: [{ id: 'one', name: 'Eine' }],
+      construction: 'round',
+      sections: [
+        { title: 'Anschlag', blocks: [{ note: '80 M anschlagen' }] },
+        { title: 'Bündchen', blocks: [{ until: 'bis 5 cm', rows: [{ text: '2 re, 2 li' }] }] },
+      ],
+    }
+    const resolved = resolvePlan(plan, 'one', { '0.0': true, '1.0': 12 })
+    assert.deepEqual(confirmedItems(resolved), [
+      { key: '0.0', sectionTitle: 'Anschlag', text: '80 M anschlagen', rows: null, construction: 'round' },
+      { key: '1.0', sectionTitle: 'Bündchen', text: 'bis 5 cm', rows: 12, construction: 'round' },
+    ])
   })
 })
 
@@ -62,6 +106,14 @@ describe('blockNote', () => {
     const position = rowAt(resolved, 1 + 18 + 1) // erste Rapportreihe
     assert.equal(position.chartRow, 19)
     assert.match(blockNote(resolved, position), /Rapport/)
+  })
+})
+
+describe('rowNoun', () => {
+  it('sagt Runde bei Runden, sonst Reihe', () => {
+    assert.equal(rowNoun({ construction: 'round' }), 'Runde')
+    assert.equal(rowNoun({ construction: 'flat' }), 'Reihe')
+    assert.equal(rowNoun(null), 'Reihe')
   })
 })
 

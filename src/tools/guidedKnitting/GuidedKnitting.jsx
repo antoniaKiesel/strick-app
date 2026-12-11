@@ -2,9 +2,11 @@ import { useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, addKnittingPlan, deleteKnittingPlan } from '../../data/db.js'
 import {
+  confirmOpenBlock,
   COUNT_MODES,
   currentRowFromCounter,
   isFinished,
+  pendingSteps,
   progress,
   resolvePlan,
   rowAt,
@@ -13,19 +15,31 @@ import {
 } from '../knittingPlan/planLogic.js'
 import { sophieScarf } from '../knittingPlan/examples/sophieScarf.js'
 import { vitaScarf } from '../knittingPlan/examples/vitaScarf.js'
+import { simpleHat } from '../knittingPlan/examples/simpleHat.js'
 import PatternViewer from '../pattern/PatternViewer.jsx'
 import {
   blockNote,
+  confirmedItems,
   notesBeforeRow,
   parsePlanJson,
   pickRefFile,
+  rowNoun,
   rowOffsetForRow,
+  setStepDone,
   sideLabel,
+  unconfirm,
 } from './guidedLogic.js'
 import './GuidedKnitting.css'
 
-const EXAMPLES = [sophieScarf, vitaScarf]
-const EMPTY = { planId: null, sizeId: null, rowOffset: 0, countMode: null }
+const EXAMPLES = [sophieScarf, vitaScarf, simpleHat]
+const NOTHING_CONFIRMED = {}
+const EMPTY = {
+  planId: null,
+  sizeId: null,
+  rowOffset: 0,
+  countMode: null,
+  confirmed: NOTHING_CONFIRMED,
+}
 
 const COUNT_MODE_LABELS = {
   done: {
@@ -53,6 +67,11 @@ function settingsOf(value) {
         : COUNT_MODES.includes(value.countMode)
           ? value.countMode
           : null,
+    // Haken und erreichte Endbedingungen, siehe resolvePlan
+    confirmed:
+      value?.confirmed && typeof value.confirmed === 'object'
+        ? value.confirmed
+        : NOTHING_CONFIRMED,
   }
 }
 
@@ -92,6 +111,7 @@ function GuidedKnitting({ label, value, onChange, projectId }) {
       // Der Plan beginnt beim aktuellen Zählerstand mit Reihe 1.
       rowOffset: counter ?? 0,
       countMode: null,
+      confirmed: NOTHING_CONFIRMED,
     })
     if (previousId != null) await deleteKnittingPlan(previousId)
   }
@@ -318,12 +338,12 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
 
   const resolved = useMemo(() => {
     try {
-      return resolvePlan(plan, settings.sizeId)
+      return resolvePlan(plan, settings.sizeId, settings.confirmed)
     } catch (error) {
       console.error(error)
       return null
     }
-  }, [plan, settings.sizeId])
+  }, [plan, settings.sizeId, settings.confirmed])
 
   if (!resolved) {
     return (
@@ -348,6 +368,23 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
   const finished = isFinished(resolved, rowNumber)
   const stats = progress(resolved, rowNumber)
   const before = notesBeforeRow(resolved, rowNumber)
+  // Offene Schritte (z. B. Anschlag) kommen vor jeder Reihe dran.
+  const pending = pendingSteps(resolved, rowNumber).map((block) => ({
+    key: block.key,
+    sectionTitle: resolved.sections[block.sectionIndex].title,
+    note: block.note,
+    done: false,
+  }))
+  const doneHere = before.filter((item) => item.done)
+
+  function updateConfirmed(update) {
+    onChange((current) => {
+      const previous = settingsOf(current)
+      return { ...previous, confirmed: update(previous.confirmed) }
+    })
+  }
+  const toggleStep = (item) =>
+    updateConfirmed((confirmed) => setStepDone(confirmed, item.key, !item.done))
 
   // Plan an eine andere Reihe setzen, ohne den Reihenzähler zu ändern.
   function goToRow(targetRow) {
@@ -362,14 +399,22 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
   return (
     <>
       <div className="cell-group tone-rose">
-        {before.map((item, index) => (
-          <div key={index} className="cell-row guided-before">
-            <span className="guided-row-sub">Vorher · {item.sectionTitle}</span>
-            <span>{item.note}</span>
-          </div>
-        ))}
+        {pending.length > 0 ? (
+          pending.map((item, index) => (
+            <StepRow
+              key={item.key}
+              item={item}
+              next={index === 0}
+              onToggle={() => toggleStep(item)}
+            />
+          ))
+        ) : (
+          doneHere.map((item) => (
+            <StepRow key={item.key} item={item} onToggle={() => toggleStep(item)} />
+          ))
+        )}
 
-        {finished ? (
+        {pending.length > 0 ? null : finished ? (
           <div className="cell-row guided-card">
             <span className="guided-row-title">Fertig gestrickt!</span>
             <span className="guided-text">
@@ -378,31 +423,68 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
           </div>
         ) : (
           position && (
-            <RowCard
-              position={position}
-              note={blockNote(resolved, position)}
-              canOpen={fileId != null}
-              onOpen={() => setViewerRef({ ...position.ref, fileId })}
-            />
+            <>
+              <RowCard
+                position={position}
+                note={blockNote(resolved, position)}
+                canOpen={fileId != null}
+                onOpen={() => setViewerRef({ ...position.ref, fileId })}
+              />
+              {position.open && (
+                <button
+                  type="button"
+                  className="cell-row guided-row guided-reached"
+                  onClick={() =>
+                    updateConfirmed((confirmed) =>
+                      confirmOpenBlock(resolved, confirmed, rowNumber)
+                    )
+                  }
+                >
+                  <span className="guided-check" aria-hidden="true">
+                    ✓
+                  </span>
+                  <span className="guided-row-main">
+                    <span>Erreicht: {position.until}</span>
+                    <span className="guided-row-sub">
+                      Dann geht es mit dieser {rowNoun(position)} im nächsten Teil weiter
+                    </span>
+                  </span>
+                </button>
+              )}
+            </>
           )
         )}
 
         <div className="cell-row guided-progress">
-          <div
-            className="guided-bar"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={stats.total}
-            aria-valuenow={stats.done}
-          >
-            <div style={{ width: `${Math.round(stats.fraction * 100)}%` }} />
-          </div>
-          <span className="guided-progress-text">
-            {finished
-              ? `${stats.total} von ${stats.total} Reihen`
-              : `Reihe ${rowNumber} von ${stats.total}`}{' '}
-            · {Math.round(stats.fraction * 100)} %
-          </span>
+          {stats.total === null ? (
+            // Solange eine Endbedingung offen ist, gibt es kein Gesamtziel.
+            <span className="guided-progress-text">
+              {rowNoun(position)} {rowNumber} · Gesamtlänge noch offen
+            </span>
+          ) : (
+            <>
+              <div
+                className="guided-bar"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={stats.total}
+                aria-valuenow={stats.done}
+              >
+                <div style={{ width: `${Math.round(stats.fraction * 100)}%` }} />
+              </div>
+              <span className="guided-progress-text">
+                {finished
+                  ? `${stats.total} von ${stats.total} Reihen`
+                  : `Reihe ${rowNumber} von ${stats.total}`}{' '}
+                · {Math.round(stats.fraction * 100)} %
+              </span>
+            </>
+          )}
+          {position && stats.sectionTotal === null && (
+            <span className="guided-row-sub">
+              {position.sectionTitle}: {rowNoun(position)} {stats.sectionDone + 1}
+            </span>
+          )}
           {position && stats.sectionTotal > 1 && (
             <span className="guided-row-sub">
               {position.sectionTitle}: Reihe {stats.sectionDone + 1} von{' '}
@@ -419,7 +501,9 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
             `Reihenzähler ${count} → ${
               finished ? 'Plan fertig' : `Reihe ${rowNumber} im Plan`
             }.${
-              fileId != null && !finished ? ' Tippe auf die Karte für die Anleitung.' : ''
+              fileId != null && !finished && pending.length === 0
+                ? ' Tippe auf die Karte für die Anleitung.'
+                : ''
             }`}
       </p>
 
@@ -446,6 +530,7 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
               rowOffset: rowOffsetForRow(count, rowNumber, countMode),
             }))
           }
+          onUnconfirm={(key) => updateConfirmed((confirmed) => unconfirm(confirmed, key))}
           onRemove={onRemove}
         />
       )}
@@ -461,14 +546,42 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
   )
 }
 
+// Schritt ohne Reihen mit Häkchen. next = das, was als Nächstes zu tun ist.
+function StepRow({ item, next = false, onToggle }) {
+  return (
+    <button
+      type="button"
+      className={`cell-row guided-row guided-step-row${next ? ' guided-step-next' : ''}`}
+      onClick={onToggle}
+      aria-pressed={item.done}
+    >
+      <span className={`guided-check${item.done ? ' guided-check-done' : ''}`} aria-hidden="true">
+        {item.done ? '✓' : ''}
+      </span>
+      <span className="guided-row-main">
+        <span className="guided-row-sub">
+          {item.done ? 'Erledigt' : next ? 'Als Nächstes' : 'Danach'} · {item.sectionTitle}
+        </span>
+        <span className={next ? 'guided-step-text' : undefined}>{item.note}</span>
+      </span>
+    </button>
+  )
+}
+
 function RowCard({ position, note, canOpen, onOpen }) {
   const side = sideLabel(position.side)
   // Diagrammreihen ohne eigenes Label haben nur den generierten Text
   // „Reihe k nach Diagramm“ – der steckt dann schon im Titel.
   const chartOnly = position.label == null && position.chartRow != null
+  const noun = rowNoun(position)
+  // Bei einem Block aus nur einer Reihe (z. B. „alle M re, bis 16 cm“)
+  // sagt „Reihe 1“ nichts – dann zählt die Reihe im Abschnitt.
+  const singleRow = position.rowsInBlock === 1
   const title =
     position.label ??
-    (chartOnly ? `Diagrammreihe ${position.chartRow}` : `Reihe ${position.rowInBlock}`)
+    (chartOnly
+      ? `Diagrammreihe ${position.chartRow}`
+      : `${noun} ${singleRow ? position.rowInSection : position.rowInBlock}`)
   const content = (
     <>
       <span className="guided-meta">
@@ -483,11 +596,16 @@ function RowCard({ position, note, canOpen, onOpen }) {
         </span>
       )}
       {note && <span className="guided-note">{note}</span>}
-      <span className="guided-row-sub">
-        {position.repeatCount > 1 &&
-          `Wiederholung ${position.repeat} von ${position.repeatCount} · `}
-        Reihe {position.rowInBlock} von {position.rowsInBlock}
-      </span>
+      {position.until && <span className="guided-until">{position.until}</span>}
+      {!singleRow && (
+        <span className="guided-row-sub">
+          {position.open
+            ? `Wiederholung ${position.repeat} · `
+            : position.repeatCount > 1 &&
+              `Wiederholung ${position.repeat} von ${position.repeatCount} · `}
+          {noun} {position.rowInBlock} von {position.rowsInBlock}
+        </span>
+      )}
       {canOpen && <span className="guided-open">Anleitung öffnen ›</span>}
     </>
   )
@@ -509,8 +627,11 @@ function PlanSettings({
   onJump,
   onSize,
   onCountMode,
+  onUnconfirm,
   onRemove,
 }) {
+  const confirmed = confirmedItems(resolved)
+  const total = resolved.totalRows
   return (
     <div className="guided-settings">
       <p className="section-header">Plan</p>
@@ -561,13 +682,13 @@ function PlanSettings({
             −
           </button>
           <span className="guided-step-value">
-            {Math.min(rowNumber, resolved.totalRows + 1)}
+            {total === null ? rowNumber : Math.min(rowNumber, total + 1)}
           </span>
           <button
             type="button"
             className="guided-step"
             onClick={() => onStep(1)}
-            disabled={rowNumber > resolved.totalRows}
+            disabled={total !== null && rowNumber > total}
             aria-label="Plan eine Reihe weiter"
           >
             +
@@ -591,7 +712,9 @@ function PlanSettings({
           </span>
         </button>
         {resolved.sections
-          .filter((section) => section.rowCount > 0)
+          // Abschnitte hinter einer offenen Endbedingung haben noch keine
+          // Reihennummer; rowCount null = Länge offen.
+          .filter((section) => section.startRow !== null && section.rowCount !== 0)
           .map((section) => (
             <button
               key={section.index}
@@ -602,8 +725,10 @@ function PlanSettings({
               <span className="guided-row-main">
                 <span>{section.title}</span>
                 <span className="guided-row-sub">
-                  ab Reihe {section.startRow} · {section.rowCount}{' '}
-                  {section.rowCount === 1 ? 'Reihe' : 'Reihen'}
+                  ab Reihe {section.startRow} ·{' '}
+                  {section.rowCount === null
+                    ? 'Länge offen'
+                    : `${section.rowCount} ${section.rowCount === 1 ? 'Reihe' : 'Reihen'}`}
                 </span>
               </span>
               <span className="guided-chevron" aria-hidden="true">
@@ -612,6 +737,33 @@ function PlanSettings({
             </button>
           ))}
       </div>
+
+      {confirmed.length > 0 && (
+        <>
+          <p className="section-header">Abgehakt</p>
+          <div className="cell-group tone-rose">
+            {confirmed.map((item) => (
+              <div key={item.key} className="cell-row guided-confirmed">
+                <span className="guided-row-main">
+                  <span>{item.text}</span>
+                  <span className="guided-row-sub">
+                    {item.sectionTitle}
+                    {item.rows !== null &&
+                      ` · nach ${item.rows} ${rowNoun(item)}${item.rows === 1 ? '' : 'n'}`}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="guided-undo"
+                  onClick={() => onUnconfirm(item.key)}
+                >
+                  Zurücknehmen
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
 
       <div className="cell-group tone-rose">
         <button
