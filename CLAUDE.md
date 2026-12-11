@@ -77,7 +77,7 @@ Erledigte Punkte hier abhaken, sobald der zugehörige Pull Request gemergt ist.
 - [x] 2. Maschenzähler
 - [x] 3. Rapport-/Wiederholungszähler
 - [x] 4. Notizen
-- [ ] 5. Anleitung anhängen und ansehen: PDF/Foto pro Projekt speichern,
+- [x] 5. Anleitung anhängen und ansehen: PDF/Foto pro Projekt speichern,
       Vollansicht zum Blättern
 - [ ] 6. Strickplan-Modell + Logik: Datenmodell und reine Funktionen, die aus
       Plan und Zählerständen die aktuelle Zeile berechnen (Wiederholungen,
