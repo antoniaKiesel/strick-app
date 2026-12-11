@@ -155,6 +155,12 @@ function checkBlock(block, path, construction, ctx) {
   if (block.repeat !== undefined) {
     checkSizeValue(block.repeat, `${path}.repeat`, sizeIds, report, isPositiveInt)
   }
+  if (block.until !== undefined) {
+    checkText(block.until, `${path}.until`, ctx, false)
+    if (block.repeat !== undefined) {
+      report(path, 'Block hat entweder repeat oder until, nicht beides')
+    }
+  }
   if (block.stitchesAfter !== undefined) {
     checkSizeValue(block.stitchesAfter, `${path}.stitchesAfter`, sizeIds, report, isCount)
   }
@@ -178,8 +184,12 @@ function checkBlock(block, path, construction, ctx) {
       )
     }
   }
-  if (!hasChart && (!Array.isArray(block.rows) || block.rows.length === 0) && block.note === undefined) {
+  const hasNoRows = !hasChart && (!Array.isArray(block.rows) || block.rows.length === 0)
+  if (hasNoRows && block.note === undefined) {
     report(path, 'Block ohne Reihen braucht wenigstens eine Notiz')
+  }
+  if (hasNoRows && block.until !== undefined) {
+    report(`${path}.until`, 'until braucht Reihen, die wiederholt werden')
   }
 }
 
@@ -281,12 +291,26 @@ export class PlanError extends Error {
   }
 }
 
+// Schlüssel eines Blocks für Bestätigungen („Abschnitt.Block“).
+export function blockKey(sectionIndex, blockIndex) {
+  return `${sectionIndex}.${blockIndex}`
+}
+
 // Setzt die Größe ein und berechnet pro Block den Start-Offset. Die
 // Reihen eines Blocks werden nur einmal gespeichert, nicht pro
 // Wiederholung – rowAt rechnet die Position aus. Wirft PlanError bei
 // ungültigem Plan oder unbekannter Größe. Das Ergebnis ist wieder
 // reines JSON.
-export function resolvePlan(plan, sizeId) {
+//
+// confirmed enthält, was nur die Strickerin wissen kann, als
+// { blockKey: Wert } (gespeichert im Projekt, nicht im Plan):
+// - Schritt ohne Reihen (z. B. Anschlag): true = abgehakt
+// - Block mit until (z. B. „bis 30 cm“): Zahl der tatsächlich
+//   gestrickten Reihen in diesem Block
+// Solange ein until-Block nicht bestätigt ist, ist er „offen“: rowAt
+// wiederholt seine Reihen beliebig oft, alles danach hat noch keine
+// Reihennummer (startRow null) und totalRows ist null.
+export function resolvePlan(plan, sizeId, confirmed = {}) {
   const problems = validatePlan(plan)
   if (problems.length > 0) throw new PlanError(problems)
   const size = plan.sizes.find((s) => s.id === sizeId)
@@ -297,6 +321,8 @@ export function resolvePlan(plan, sizeId) {
   const fill = (text) => fillText(sizeValue(text, sizeId), plan.values, sizeId)
   const sections = []
   const blocks = []
+  // null, sobald ein offener Block erreicht ist: danach ist unbekannt,
+  // bei welcher Reihe es weitergeht.
   let nextRow = 1
   // Hin/Rück wechselt von Reihe zu Reihe, auch über Abschnittsgrenzen
   // hinweg. Ein Abschnitt mit eigenem firstSide setzt den Wechsel neu
@@ -310,6 +336,7 @@ export function resolvePlan(plan, sizeId) {
     const wsRowText = section.wsRowText ?? plan.wsRowText ?? DEFAULT_WS_ROW_TEXT
     const sectionRef = section.ref ?? plan.ref ?? null
     const sectionStart = nextRow
+    let sectionOpen = false
     if (section.firstSide) {
       sideAnchor = section.firstSide
       rowsSinceAnchor = 0
@@ -335,10 +362,27 @@ export function resolvePlan(plan, sizeId) {
           { ...row, label: null, text: wsRowText, side: 'WS', stitchesAfter: null, implicit: true },
         ])
       }
-      const repeatCount = sizeValue(block.repeat, sizeId) ?? 1
-      const rowCount = rows.length * repeatCount
+      const key = blockKey(sectionIndex, blockIndex)
+      const until = block.until === undefined ? null : fill(block.until)
+      const confirmedRows = confirmed?.[key]
+      const isConfirmed = Number.isInteger(confirmedRows) && confirmedRows >= 0
+      const open = until !== null && !isConfirmed
+      let repeatCount
+      let rowCount
+      if (until === null) {
+        repeatCount = sizeValue(block.repeat, sizeId) ?? 1
+        rowCount = rows.length * repeatCount
+      } else if (isConfirmed) {
+        rowCount = confirmedRows
+        repeatCount = Math.ceil(rowCount / rows.length)
+      } else {
+        rowCount = null
+        repeatCount = null
+      }
+      const isStep = rows.length === 0
 
       blocks.push({
+        key,
         sectionIndex,
         blockIndex,
         construction,
@@ -350,11 +394,21 @@ export function resolvePlan(plan, sizeId) {
         rowCount,
         repeatCount,
         rows,
+        until,
+        open,
+        step: isStep,
+        done: isStep && confirmed?.[key] === true,
         stitchesAfter: sizeValue(block.stitchesAfter, sizeId) ?? null,
         note: block.note === undefined ? null : fill(block.note),
       })
-      nextRow += rowCount
-      rowsSinceAnchor += rowCount
+      if (nextRow === null) return
+      if (open) {
+        nextRow = null
+        sectionOpen = true
+      } else {
+        nextRow += rowCount
+        rowsSinceAnchor += rowCount
+      }
     })
 
     sections.push({
@@ -362,7 +416,7 @@ export function resolvePlan(plan, sizeId) {
       title: section.title,
       note: section.note === undefined ? null : fill(section.note),
       startRow: sectionStart,
-      rowCount: nextRow - sectionStart,
+      rowCount: nextRow === null || sectionStart === null || sectionOpen ? null : nextRow - sectionStart,
     })
   })
 
@@ -370,7 +424,7 @@ export function resolvePlan(plan, sizeId) {
     title: plan.title,
     sizeId,
     sizeName: size.name,
-    totalRows: nextRow - 1,
+    totalRows: nextRow === null ? null : nextRow - 1,
     sections,
     blocks,
   }
@@ -394,17 +448,20 @@ export function totalRows(resolved) {
 
 // Position der Reihe rowNumber oder null, wenn außerhalb des Plans
 // (0 oder kleiner, bzw. hinter der letzten Reihe = fertig).
+// In einem offenen Block (until, noch nicht bestätigt) gibt es kein
+// Ende: repeatCount ist dann null, open true.
 export function rowAt(resolved, rowNumber) {
-  if (!Number.isInteger(rowNumber) || rowNumber < 1 || rowNumber > resolved.totalRows) {
+  if (!Number.isInteger(rowNumber) || rowNumber < 1 || isFinished(resolved, rowNumber)) {
     return null
   }
   const block = findBlock(resolved.blocks, rowNumber)
+  if (!block) return null
   const offset = rowNumber - block.startRow
   const rowsPerRepeat = block.rows.length
   const repeat = Math.floor(offset / rowsPerRepeat) + 1
   const rowIndex = offset % rowsPerRepeat
   const row = block.rows[rowIndex]
-  const isLastOfBlock = offset === block.rowCount - 1
+  const isLastOfBlock = block.rowCount !== null && offset === block.rowCount - 1
   const section = resolved.sections[block.sectionIndex]
 
   return {
@@ -414,6 +471,11 @@ export function rowAt(resolved, rowNumber) {
     rowInSection: rowNumber - section.startRow + 1,
     rowsInSection: section.rowCount,
     blockIndex: block.blockIndex,
+    blockKey: block.key,
+    blockStartRow: block.startRow,
+    construction: block.construction,
+    until: block.until,
+    open: block.open,
     repeat,
     repeatCount: block.repeatCount,
     rowInBlock: rowIndex + 1,
@@ -447,8 +509,10 @@ function alternatingSide(block, offsetInBlock) {
 export function findSideConflicts(resolved) {
   const conflicts = []
   for (const block of resolved.blocks) {
-    if (block.construction === 'round') continue
-    for (let offset = 0; offset < block.rowCount; offset++) {
+    if (block.construction === 'round' || block.startRow === null) continue
+    // Offener Block: zwei Wiederholungen zeigen jeden möglichen Konflikt.
+    const rowCount = block.rowCount ?? block.rows.length * 2
+    for (let offset = 0; offset < rowCount; offset++) {
       const row = block.rows[offset % block.rows.length]
       if (row.side && row.side !== alternatingSide(block, offset)) {
         conflicts.push(block.startRow + offset)
@@ -458,55 +522,84 @@ export function findSideConflicts(resolved) {
   return conflicts
 }
 
-// Binäre Suche: Blöcke sind nach startRow sortiert; Blöcke ohne Reihen
-// (reine Notizen) werden übersprungen, weil sie keine Reihe enthalten.
+// Blöcke ohne Reihen (Schritte) enthalten keine Reihe und werden
+// übersprungen; ein offener Block reicht bis ins Unendliche. Linear,
+// weil ein Plan selten mehr als ein paar Dutzend Blöcke hat.
 function findBlock(blocks, rowNumber) {
-  let lo = 0
-  let hi = blocks.length - 1
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    const block = blocks[mid]
-    if (rowNumber < block.startRow) hi = mid - 1
-    else if (rowNumber >= block.startRow + block.rowCount) lo = mid + 1
-    else return block
+  for (const block of blocks) {
+    if (block.startRow === null || rowNumber < block.startRow) continue
+    if (block.rowCount === null || rowNumber < block.startRow + block.rowCount) {
+      return block
+    }
   }
   return null
 }
 
 // Nächste/vorige Reihe. Begrenzt auf 1 … totalRows + 1, wobei
-// totalRows + 1 „fertig“ bedeutet.
+// totalRows + 1 „fertig“ bedeutet (bei offenem Ende nach oben frei).
 export function stepRow(resolved, rowNumber, delta) {
-  return Math.min(resolved.totalRows + 1, Math.max(1, rowNumber + delta))
+  const last = resolved.totalRows === null ? Infinity : resolved.totalRows + 1
+  return Math.min(last, Math.max(1, rowNumber + delta))
 }
 
 export function isFinished(resolved, rowNumber) {
-  return rowNumber > resolved.totalRows
+  return resolved.totalRows !== null && rowNumber > resolved.totalRows
 }
 
 // Erste Reihe eines Abschnitts (für „springe zu Abnahmen“). Hat der
-// Abschnitt keine Reihen, ist das die erste Reihe danach.
+// Abschnitt keine Reihen, ist das die erste Reihe danach; null, wenn
+// er hinter einem offenen Block liegt.
 export function sectionStartRow(resolved, sectionIndex) {
   const section = resolved.sections[sectionIndex]
   return section ? section.startRow : null
 }
 
+// Bei offenem Ende sind total, fraction (und ggf. sectionTotal) null.
 export function progress(resolved, rowNumber) {
   const total = resolved.totalRows
-  const done = Math.min(total, Math.max(0, rowNumber - 1))
+  const done = Math.max(0, rowNumber - 1)
   const position = rowAt(resolved, rowNumber)
   const section = position ? resolved.sections[position.sectionIndex] : null
   return {
-    done,
+    done: total === null ? done : Math.min(total, done),
     total,
-    fraction: total === 0 ? 1 : done / total,
+    fraction: total === null ? null : total === 0 ? 1 : Math.min(total, done) / total,
     sectionIndex: section ? section.index : null,
     sectionDone: section ? rowNumber - section.startRow : null,
     sectionTotal: section ? section.rowCount : null,
   }
 }
 
-// Der Reihenzähler zählt fertige Reihen. rowOffset ist der Zählerstand,
-// bei dem der Plan begonnen wurde (falls schon vorher gestrickt wurde).
-export function currentRowFromCounter(counterValue, rowOffset = 0) {
-  return Math.max(1, counterValue - rowOffset + 1)
+// Schritte ohne Reihen (Anschlag, „Faden abschneiden“ …), die bis zur
+// Reihe rowNumber abgehakt sein müssten, es aber nicht sind – in
+// Planreihenfolge. Der erste davon ist das, was als Nächstes zu tun ist.
+export function pendingSteps(resolved, rowNumber) {
+  return resolved.blocks.filter(
+    (block) =>
+      block.step && !block.done && block.startRow !== null && block.startRow <= rowNumber
+  )
+}
+
+// Bestätigt das Ende des offenen Blocks, in dem rowNumber liegt: Die
+// Reihen davor gehören noch zum Block, rowNumber ist dann die erste
+// Reihe danach. Liefert die neuen Bestätigungen (das Original bleibt
+// unverändert) oder dieselben, wenn rowNumber in keinem offenen Block liegt.
+export function confirmOpenBlock(resolved, confirmed, rowNumber) {
+  const block = findBlock(resolved.blocks, rowNumber)
+  if (!block?.open) return confirmed
+  return { ...confirmed, [block.key]: rowNumber - block.startRow }
+}
+
+// Zählweise des Reihenzählers, beim Import abgefragt:
+// - 'done':    der Zähler steht auf der Zahl der fertigen Reihen
+//              (Zähler 0 → Reihe 1 wird gestrickt)
+// - 'current': der Zähler zeigt die Reihe, die gerade gestrickt wird
+//              (Zähler 1 → Reihe 1; 0 = noch nicht begonnen, auch Reihe 1)
+export const COUNT_MODES = ['done', 'current']
+
+// rowOffset ist der Zählerstand, bei dem der Plan begonnen wurde (falls
+// schon vorher gestrickt wurde).
+export function currentRowFromCounter(counterValue, rowOffset = 0, countMode = 'done') {
+  const row = counterValue - rowOffset + (countMode === 'current' ? 0 : 1)
+  return Math.max(1, row)
 }

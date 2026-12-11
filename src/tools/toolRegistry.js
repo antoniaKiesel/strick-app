@@ -23,7 +23,8 @@ export const toolRegistry = {
     formatStat: () => null,
     component: GuidedKnitting,
     // rowOffset = Zählerstand, bei dem der Plan begonnen hat
-    defaults: { value: { planId: null, sizeId: null, rowOffset: 0 } },
+    // countMode: 'done' | 'current', wird nach der Größe abgefragt
+    defaults: { value: { planId: null, sizeId: null, rowOffset: 0, countMode: null } },
   },
   stitchCounter: {
     key: 'stitchCounter',

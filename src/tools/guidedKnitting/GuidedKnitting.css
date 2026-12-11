@@ -228,3 +228,72 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+
+/* Schritte zum Abhaken (Anschlag …) und „Erreicht“ bei Endbedingungen */
+.guided-step-row,
+.guided-reached {
+  gap: 12px;
+}
+
+.guided-step-next {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+
+.guided-step-text {
+  font-size: 20px;
+  line-height: 1.35;
+}
+
+.guided-check {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--tint);
+  color: var(--tint);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.guided-check-done {
+  background: var(--tint);
+  color: var(--cell);
+}
+
+.guided-step-row[aria-pressed='true'] .guided-row-main {
+  color: var(--secondary-label);
+}
+
+.guided-reached {
+  color: var(--tint);
+}
+
+.guided-until {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--fill-gray);
+  color: var(--tone-text, var(--label));
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.guided-confirmed {
+  gap: 12px;
+  min-height: 52px;
+}
+
+.guided-undo {
+  font: inherit;
+  font-size: 15px;
+  background: none;
+  border: none;
+  color: var(--tint);
+  padding: 8px 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}

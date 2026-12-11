@@ -3,7 +3,9 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  confirmOpenBlock,
   currentRowFromCounter,
+  pendingSteps,
   findSideConflicts,
   fillText,
   isFinished,
@@ -19,6 +21,7 @@ import {
 } from './planLogic.js'
 import { sophieScarf } from './examples/sophieScarf.js'
 import { vitaScarf } from './examples/vitaScarf.js'
+import { simpleHat } from './examples/simpleHat.js'
 
 // Kleiner Plan für Sonderfälle; overrides ersetzen Felder auf Planebene.
 function miniPlan(overrides = {}) {
@@ -370,5 +373,162 @@ describe('Navigation und Fortschritt', () => {
     // Plan erst bei Zählerstand 4 begonnen
     assert.equal(currentRowFromCounter(12, 4), 9)
     assert.equal(currentRowFromCounter(2, 4), 1)
+  })
+
+  it('berücksichtigt die Zählweise „aktuelle Reihe“', () => {
+    // 0 = noch nicht begonnen, 1 = Reihe 1 auf der Nadel
+    assert.equal(currentRowFromCounter(0, 0, 'current'), 1)
+    assert.equal(currentRowFromCounter(1, 0, 'current'), 1)
+    assert.equal(currentRowFromCounter(12, 0, 'current'), 12)
+    assert.equal(currentRowFromCounter(12, 4, 'current'), 8)
+    // ohne Angabe wie bisher: fertige Reihen
+    assert.equal(currentRowFromCounter(12, 0, 'done'), 13)
+  })
+})
+
+// Plan in Runden mit Schritten und offenen Endbedingungen:
+// Anschlag (Schritt) · Bündchen bis 5 cm (2 Runden je Wiederholung)
+// · Körper bis 18 cm (1 Runde) · Abnahme (3 Runden) · Faden (Schritt)
+function openPlan() {
+  return {
+    version: 1,
+    title: 'Offen',
+    sizes: [
+      { id: 's', name: 'S' },
+      { id: 'm', name: 'M' },
+    ],
+    construction: 'round',
+    sections: [
+      { title: 'Anschlag', blocks: [{ note: '80 M anschlagen' }] },
+      {
+        title: 'Bündchen',
+        blocks: [{ until: 'bis 5 cm', rows: [{ text: 'A' }, { text: 'B' }] }],
+      },
+      {
+        title: 'Körper',
+        blocks: [{ until: { s: 'bis 16 cm', m: 'bis 18 cm' }, rows: [{ text: 'glatt re' }] }],
+      },
+      {
+        title: 'Abnahmen',
+        blocks: [{ rows: [{ text: 'X' }, { text: 'Y' }, { text: 'Z' }] }],
+      },
+      { title: 'Ende', blocks: [{ note: 'Faden durchziehen' }] },
+    ],
+  }
+}
+
+describe('Endbedingungen (until)', () => {
+  it('validiert until: Text je Größe, nicht zusammen mit repeat, nur mit Reihen', () => {
+    assert.deepEqual(validatePlan(openPlan()), [])
+    const both = openPlan()
+    both.sections[1].blocks[0].repeat = 3
+    assert.ok(paths(validatePlan(both)).includes('sections[1].blocks[0]'))
+    const empty = openPlan()
+    empty.sections[1].blocks[0] = { note: 'n', until: 'bis 5 cm' }
+    assert.ok(paths(validatePlan(empty)).includes('sections[1].blocks[0].until'))
+    const blank = openPlan()
+    blank.sections[1].blocks[0].until = ''
+    assert.ok(paths(validatePlan(blank)).includes('sections[1].blocks[0].until'))
+  })
+
+  it('wiederholt einen offenen Block ohne Ende, danach ist alles unbekannt', () => {
+    const resolved = resolvePlan(openPlan(), 's')
+    assert.equal(totalRows(resolved), null)
+    const position = rowAt(resolved, 7)
+    assert.equal(position.sectionTitle, 'Bündchen')
+    assert.equal(position.open, true)
+    assert.equal(position.until, 'bis 5 cm')
+    assert.equal(position.repeat, 4)
+    assert.equal(position.repeatCount, null)
+    assert.equal(position.text, 'A')
+    assert.equal(rowAt(resolved, 1000).sectionTitle, 'Bündchen')
+    assert.equal(sectionStartRow(resolved, 2), null)
+    assert.equal(resolved.sections[1].rowCount, null)
+    assert.equal(isFinished(resolved, 1000), false)
+    assert.equal(stepRow(resolved, 1000, 1), 1001)
+  })
+
+  it('setzt eine Bestätigung als Reihenzahl ein, auch mitten in einer Wiederholung', () => {
+    const resolved = resolvePlan(openPlan(), 'm', { '1.0': 7, '2.0': 40 })
+    assert.equal(totalRows(resolved), 7 + 40 + 3)
+    assert.equal(rowAt(resolved, 7).repeatCount, 4)
+    assert.equal(rowAt(resolved, 7).text, 'A')
+    assert.equal(rowAt(resolved, 8).sectionTitle, 'Körper')
+    assert.equal(rowAt(resolved, 8).until, 'bis 18 cm')
+    assert.equal(rowAt(resolved, 48).text, 'X')
+    assert.equal(isFinished(resolved, 51), true)
+  })
+
+  it('bestätigt das Ende an der aktuellen Reihe', () => {
+    const plan = openPlan()
+    let confirmed = {}
+    let resolved = resolvePlan(plan, 's', confirmed)
+    // 10 Runden Bündchen gestrickt, jetzt kommt Runde 11
+    confirmed = confirmOpenBlock(resolved, confirmed, 11)
+    assert.deepEqual(confirmed, { '1.0': 10 })
+    resolved = resolvePlan(plan, 's', confirmed)
+    assert.equal(rowAt(resolved, 11).sectionTitle, 'Körper')
+    assert.equal(rowAt(resolved, 11).open, true)
+    // außerhalb eines offenen Blocks ändert sich nichts
+    assert.equal(confirmOpenBlock(resolved, confirmed, 3), confirmed)
+  })
+
+  it('zeigt Fortschritt ohne Gesamtzahl, solange etwas offen ist', () => {
+    const resolved = resolvePlan(openPlan(), 's')
+    const stats = progress(resolved, 5)
+    assert.equal(stats.total, null)
+    assert.equal(stats.fraction, null)
+    assert.equal(stats.done, 4)
+    assert.equal(stats.sectionTotal, null)
+    assert.equal(stats.sectionDone, 4)
+  })
+
+  it('bleibt reines JSON, auch mit offenem Block', () => {
+    const resolved = resolvePlan(openPlan(), 's')
+    assert.deepEqual(JSON.parse(JSON.stringify(resolved)), resolved)
+  })
+})
+
+describe('Schritte zum Abhaken', () => {
+  it('verlangt den Anschlag, bevor es mit Reihe 1 losgeht', () => {
+    const resolved = resolvePlan(openPlan(), 's')
+    assert.deepEqual(pendingSteps(resolved, 1).map((b) => b.key), ['0.0'])
+    const checked = resolvePlan(openPlan(), 's', { '0.0': true })
+    assert.deepEqual(pendingSteps(checked, 1), [])
+  })
+
+  it('kennt Schritte hinter einem offenen Block noch nicht', () => {
+    const resolved = resolvePlan(openPlan(), 's', { '0.0': true })
+    assert.deepEqual(pendingSteps(resolved, 500), [])
+  })
+
+  it('verlangt den letzten Schritt, bevor der Plan fertig ist', () => {
+    const resolved = resolvePlan(openPlan(), 's', { '0.0': true, '1.0': 4, '2.0': 10 })
+    assert.equal(totalRows(resolved), 17)
+    assert.equal(isFinished(resolved, 18), true)
+    assert.deepEqual(pendingSteps(resolved, 18).map((b) => b.key), ['4.0'])
+  })
+
+  it('ignoriert Bestätigungen in falscher Form', () => {
+    const resolved = resolvePlan(openPlan(), 's', { '0.0': 'ja', '1.0': -3 })
+    assert.equal(pendingSteps(resolved, 1).length, 1)
+    assert.equal(rowAt(resolved, 3).open, true)
+  })
+})
+
+describe('Beispiel Mütze (Runden, Endbedingungen)', () => {
+  it('ist gültig und hat ohne Bestätigungen keine Gesamtlänge', () => {
+    assert.deepEqual(validatePlan(simpleHat), [])
+    assert.equal(totalRows(resolvePlan(simpleHat, 's')), null)
+  })
+
+  it('wird mit bestätigten Längen vollständig und endet mit 12 bzw. 13 M', () => {
+    const confirmed = { '0.0': true, '1.0': 14, '2.0': 30 }
+    const small = resolvePlan(simpleHat, 's', confirmed)
+    assert.equal(totalRows(small), 14 + 30 + 12)
+    assert.equal(rowAt(small, 56).stitchesAfter, 12)
+    assert.equal(rowAt(small, 56).side, null)
+    assert.equal(rowAt(resolvePlan(simpleHat, 'm', confirmed), 56).stitchesAfter, 13)
+    assert.deepEqual(pendingSteps(small, 57).map((b) => b.key), ['4.0'])
   })
 })
