@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, addKnittingPlan, deleteKnittingPlan } from '../../data/db.js'
 import {
+  COUNT_MODES,
   currentRowFromCounter,
   isFinished,
   progress,
@@ -24,7 +25,18 @@ import {
 import './GuidedKnitting.css'
 
 const EXAMPLES = [sophieScarf, vitaScarf]
-const EMPTY = { planId: null, sizeId: null, rowOffset: 0 }
+const EMPTY = { planId: null, sizeId: null, rowOffset: 0, countMode: null }
+
+const COUNT_MODE_LABELS = {
+  done: {
+    title: 'Fertige Reihen',
+    sub: 'Nach jeder fertigen Reihe auf + tippen',
+  },
+  current: {
+    title: 'Aktuelle Reihe',
+    sub: 'Vor jeder neuen Reihe auf + tippen',
+  },
+}
 
 // Robust gegen unerwartete gespeicherte Werte (vgl. fileIdsOf im
 // Anleitungs-Tool): ein kaputter Wert soll nur „kein Plan“ bedeuten.
@@ -33,6 +45,14 @@ function settingsOf(value) {
     planId: value?.planId ?? null,
     sizeId: value?.sizeId ?? null,
     rowOffset: Number.isFinite(value?.rowOffset) ? value.rowOffset : 0,
+    // Pläne von vor der Zählweise-Abfrage zählten fertige Reihen;
+    // null = noch nicht gefragt.
+    countMode:
+      value?.countMode === undefined
+        ? 'done'
+        : COUNT_MODES.includes(value.countMode)
+          ? value.countMode
+          : null,
   }
 }
 
@@ -71,6 +91,7 @@ function GuidedKnitting({ label, value, onChange, projectId }) {
       sizeId: plan.sizes.length === 1 ? plan.sizes[0].id : null,
       // Der Plan beginnt beim aktuellen Zählerstand mit Reihe 1.
       rowOffset: counter ?? 0,
+      countMode: null,
     })
     if (previousId != null) await deleteKnittingPlan(previousId)
   }
@@ -96,6 +117,16 @@ function GuidedKnitting({ label, value, onChange, projectId }) {
       <SizePicker
         plan={plan}
         onPick={(sizeId) => onChange((current) => ({ ...settingsOf(current), sizeId }))}
+        onRemove={removePlan}
+      />
+    )
+  } else if (settings.countMode == null) {
+    body = (
+      <CountModePicker
+        plan={plan}
+        onPick={(countMode) =>
+          onChange((current) => ({ ...settingsOf(current), countMode }))
+        }
         onRemove={removePlan}
       />
     )
@@ -242,6 +273,46 @@ function SizePicker({ plan, onPick, onRemove }) {
   )
 }
 
+function CountModePicker({ plan, onPick, onRemove }) {
+  return (
+    <>
+      <div className="cell-group tone-rose">
+        <div className="cell-row guided-heading">
+          <span className="guided-plan-title">{plan.title}</span>
+          <span className="guided-row-sub">Wie zählst du deine Reihen?</span>
+        </div>
+        {COUNT_MODES.map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            className="cell-row guided-row"
+            onClick={() => onPick(mode)}
+          >
+            <span className="guided-row-main">
+              <span>{COUNT_MODE_LABELS[mode].title}</span>
+              <span className="guided-row-sub">{COUNT_MODE_LABELS[mode].sub}</span>
+            </span>
+            <span className="guided-chevron" aria-hidden="true">
+              ›
+            </span>
+          </button>
+        ))}
+        <button
+          type="button"
+          className="cell-row guided-row guided-destructive"
+          onClick={onRemove}
+        >
+          Plan entfernen
+        </button>
+      </div>
+      <p className="section-footer">
+        Danach richtet sich, welche Reihe der Plan zum Stand des Reihenzählers
+        anzeigt. Du kannst das später unter „Bearbeiten“ ändern.
+      </p>
+    </>
+  )
+}
+
 function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onRemove }) {
   const [viewerRef, setViewerRef] = useState(null)
 
@@ -272,7 +343,7 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
   }
 
   const count = counter ?? 0
-  const rowNumber = currentRowFromCounter(count, settings.rowOffset)
+  const rowNumber = currentRowFromCounter(count, settings.rowOffset, settings.countMode)
   const position = rowAt(resolved, rowNumber)
   const finished = isFinished(resolved, rowNumber)
   const stats = progress(resolved, rowNumber)
@@ -282,7 +353,7 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
   function goToRow(targetRow) {
     onChange((current) => ({
       ...settingsOf(current),
-      rowOffset: rowOffsetForRow(count, targetRow),
+      rowOffset: rowOffsetForRow(count, targetRow, settings.countMode),
     }))
   }
 
@@ -366,6 +437,15 @@ function Guide({ plan, settings, counter, projectFileIds, editing, onChange, onR
           onSize={(sizeId) =>
             onChange((current) => ({ ...settingsOf(current), sizeId }))
           }
+          // Beim Wechsel der Zählweise bleibt die angezeigte Reihe gleich:
+          // nur die Zuordnung Zähler → Reihe ändert sich.
+          onCountMode={(countMode) =>
+            onChange((current) => ({
+              ...settingsOf(current),
+              countMode,
+              rowOffset: rowOffsetForRow(count, rowNumber, countMode),
+            }))
+          }
           onRemove={onRemove}
         />
       )}
@@ -420,7 +500,17 @@ function RowCard({ position, note, canOpen, onOpen }) {
   )
 }
 
-function PlanSettings({ plan, resolved, settings, rowNumber, onStep, onJump, onSize, onRemove }) {
+function PlanSettings({
+  plan,
+  resolved,
+  settings,
+  rowNumber,
+  onStep,
+  onJump,
+  onSize,
+  onCountMode,
+  onRemove,
+}) {
   return (
     <div className="guided-settings">
       <p className="section-header">Plan</p>
@@ -443,6 +533,19 @@ function PlanSettings({ plan, resolved, settings, rowNumber, onStep, onJump, onS
             </select>
           </label>
         )}
+        <label className="cell-row guided-size">
+          <span>Zählweise</span>
+          <select
+            value={settings.countMode}
+            onChange={(event) => onCountMode(event.target.value)}
+          >
+            {COUNT_MODES.map((mode) => (
+              <option key={mode} value={mode}>
+                {COUNT_MODE_LABELS[mode].title}
+              </option>
+            ))}
+          </select>
+        </label>
         <div className="cell-row guided-stepper">
           <span className="guided-row-main">
             <span>Plan-Reihe</span>

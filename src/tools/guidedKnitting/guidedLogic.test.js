@@ -28,6 +28,15 @@ describe('rowOffsetForRow', () => {
     }
   })
 
+  it('ist auch bei der Zählweise „aktuelle Reihe“ die Umkehrung', () => {
+    for (const counter of [3, 5, 37]) {
+      for (const target of [1, 4, 120]) {
+        const offset = rowOffsetForRow(counter, target, 'current')
+        assert.equal(currentRowFromCounter(counter, offset, 'current'), target)
+      }
+    }
+  })
+
   it('springt an einen Abschnittsanfang, ohne den Zähler zu ändern', () => {
     const resolved = resolvePlan(vitaScarf, 'C')
     const start = sectionStartRow(resolved, 2) // Abketten

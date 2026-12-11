@@ -9,8 +9,8 @@ import { validatePlan } from '../knittingPlan/planLogic.js'
 // dass beim aktuellen Zählerstand genau targetRow die aktuelle Reihe
 // ist? Damit springt das Tool im Plan, ohne den Reihenzähler anzufassen.
 // Der Offset darf negativ werden (Plan „vor“ dem Zähler begonnen).
-export function rowOffsetForRow(counterValue, targetRow) {
-  return counterValue - (targetRow - 1)
+export function rowOffsetForRow(counterValue, targetRow, countMode = 'done') {
+  return counterValue - targetRow + (countMode === 'current' ? 0 : 1)
 }
 
 // Anweisungen ohne eigene Reihe (z. B. „19 M anschlagen“), die vor

@@ -505,8 +505,16 @@ export function progress(resolved, rowNumber) {
   }
 }
 
-// Der Reihenzähler zählt fertige Reihen. rowOffset ist der Zählerstand,
-// bei dem der Plan begonnen wurde (falls schon vorher gestrickt wurde).
-export function currentRowFromCounter(counterValue, rowOffset = 0) {
-  return Math.max(1, counterValue - rowOffset + 1)
+// Zählweise des Reihenzählers, beim Import abgefragt:
+// - 'done':    der Zähler steht auf der Zahl der fertigen Reihen
+//              (Zähler 0 → Reihe 1 wird gestrickt)
+// - 'current': der Zähler zeigt die Reihe, die gerade gestrickt wird
+//              (Zähler 1 → Reihe 1; 0 = noch nicht begonnen, auch Reihe 1)
+export const COUNT_MODES = ['done', 'current']
+
+// rowOffset ist der Zählerstand, bei dem der Plan begonnen wurde (falls
+// schon vorher gestrickt wurde).
+export function currentRowFromCounter(counterValue, rowOffset = 0, countMode = 'done') {
+  const row = counterValue - rowOffset + (countMode === 'current' ? 0 : 1)
+  return Math.max(1, row)
 }

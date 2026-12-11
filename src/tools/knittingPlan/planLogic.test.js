@@ -371,4 +371,14 @@ describe('Navigation und Fortschritt', () => {
     assert.equal(currentRowFromCounter(12, 4), 9)
     assert.equal(currentRowFromCounter(2, 4), 1)
   })
+
+  it('berücksichtigt die Zählweise „aktuelle Reihe“', () => {
+    // 0 = noch nicht begonnen, 1 = Reihe 1 auf der Nadel
+    assert.equal(currentRowFromCounter(0, 0, 'current'), 1)
+    assert.equal(currentRowFromCounter(1, 0, 'current'), 1)
+    assert.equal(currentRowFromCounter(12, 0, 'current'), 12)
+    assert.equal(currentRowFromCounter(12, 4, 'current'), 8)
+    // ohne Angabe wie bisher: fertige Reihen
+    assert.equal(currentRowFromCounter(12, 0, 'done'), 13)
+  })
 })
